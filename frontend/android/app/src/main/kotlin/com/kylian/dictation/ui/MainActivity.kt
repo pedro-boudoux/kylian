@@ -17,6 +17,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -34,6 +35,9 @@ class MainActivity : ComponentActivity() {
     /** An address from a kylian://connect link, waiting for the user to accept it. */
     private var offeredServer by mutableStateOf<String?>(null)
 
+    /** The keyboard asked for the setup screen, whichever screen was open last. */
+    private var setupRequested by mutableStateOf(false)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -41,13 +45,20 @@ class MainActivity : ComponentActivity() {
         val app = application as KylianApp
         setContent {
             KylianTheme {
-                KylianScreens(app, offeredServer, onOfferHandled = { offeredServer = null })
+                KylianScreens(
+                    app,
+                    offeredServer,
+                    onOfferHandled = { offeredServer = null },
+                    setupRequested = setupRequested,
+                    onSetupShown = { setupRequested = false },
+                )
             }
         }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (intent.action == ACTION_SETUP) setupRequested = true
         readLink(intent)
     }
 
@@ -55,8 +66,14 @@ class MainActivity : ComponentActivity() {
         val link = intent.data ?: return
         if (link.scheme != "kylian" || link.host != "connect") return
         // Android replays the last link when it restarts the app, so ignore the server already in use.
-        val current = (application as KylianApp).preferences.settings.value.serverUrl
-        offeredServer = link.getQueryParameter("server")?.takeIf { it != current }
+        val settings = (application as KylianApp).preferences.settings.value
+        offeredServer = link.getQueryParameter("server")?.takeIf {
+            settings.engineMode != com.kylian.dictation.EngineMode.REMOTE || it != settings.serverUrl
+        }
+    }
+
+    companion object {
+        const val ACTION_SETUP = "com.kylian.dictation.SETUP"
     }
 }
 
@@ -70,8 +87,20 @@ private fun KylianTheme(content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun KylianScreens(app: KylianApp, offeredServer: String?, onOfferHandled: () -> Unit) {
+private fun KylianScreens(
+    app: KylianApp,
+    offeredServer: String?,
+    onOfferHandled: () -> Unit,
+    setupRequested: Boolean,
+    onSetupShown: () -> Unit,
+) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    LaunchedEffect(setupRequested) {
+        if (setupRequested) {
+            tab = 0
+            onSetupShown()
+        }
+    }
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         bottomBar = {

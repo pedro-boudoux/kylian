@@ -8,6 +8,8 @@ import com.kylian.dictation.api.DictationRequest
 import com.kylian.dictation.api.DictationResult
 import com.kylian.dictation.api.UnreachableException
 import com.kylian.dictation.audio.AudioCapture
+import com.kylian.dictation.local.EngineException
+import com.kylian.dictation.local.ModelNotReadyException
 import com.kylian.dictation.audio.CaptureControl
 import com.kylian.dictation.audio.CaptureError
 import com.kylian.dictation.audio.CaptureException
@@ -26,6 +28,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
 
@@ -42,7 +45,8 @@ class DictationController(
     private val connect: () -> DictationBackend,
     private val copyToClipboard: (String) -> Unit,
 ) {
-    private class Session(val backend: DictationBackend, @Volatile var request: DictationRequest) {
+    /** Trying again uses the [backend] chosen by then: the user may have switched to this phone. */
+    private class Session(var backend: DictationBackend, @Volatile var request: DictationRequest) {
         /** Where the text will go. */
         var focus: Any? = null
             private set
@@ -66,11 +70,15 @@ class DictationController(
 
     private val mutableState = MutableStateFlow<DictationState>(DictationState.Idle)
     private val mutableMeter = MutableStateFlow(Meter())
+    private val mutablePreview = MutableStateFlow("")
 
     @Volatile private var session: Session? = null
 
     val state: StateFlow<DictationState> = mutableState.asStateFlow()
     val meter: StateFlow<Meter> = mutableMeter.asStateFlow()
+
+    /** The text of the current dictation so far. Its last words can still change. */
+    val preview: StateFlow<String> = mutablePreview.asStateFlow()
 
     var target: TextTarget? = null
 
@@ -80,6 +88,7 @@ class DictationController(
         val next = Session(connect(), request).also { it.aimAt(target) }
         session = next
         mutableMeter.value = Meter()
+        mutablePreview.value = ""
         mutableState.value = DictationState.Listening(mode)
         next.job = scope.launch { recordAndDeliver(next) }
     }
@@ -124,6 +133,7 @@ class DictationController(
     fun cancel() {
         val current = session
         session = null
+        mutablePreview.value = ""
         mutableState.value = DictationState.Idle
         if (current == null) return
         current.control = CaptureControl.ABORT
@@ -138,6 +148,7 @@ class DictationController(
         val allowed = (now is DictationState.Failed && now.canRetry) || (now is DictationState.Transcribing && now.slow)
         if (!allowed || !current.audio.isClosed) return
         current.job?.cancel()
+        current.backend = connect()
         current.aimAt(target)
         mutableState.value = DictationState.Transcribing(current.request.mode)
         current.job = scope.launch { transcribeAndDeliver(current) { send(current) } }
@@ -150,20 +161,41 @@ class DictationController(
 
     private fun endRecording(current: Session, control: CaptureControl) {
         current.control = control
+        current.audio.markUserDone()
         mutableState.value = DictationState.Transcribing(current.request.mode)
     }
 
-    private suspend fun send(current: Session) = current.backend.dictate(current.audio) { current.request }
+    private suspend fun send(current: Session) = current.backend.dictate(
+        current.audio,
+        onPreview = { if (session === current) mutablePreview.value = it },
+    ) { current.request }
 
     private suspend fun recordAndDeliver(current: Session) = supervisorScope {
         // Uploading alongside the recording means only the transcription is left to wait for.
         val streamed = async { send(current) }
-        val peak = try {
-            withContext(captureDispatcher) {
-                capture.record(current.audio, listenerFor(current)) {
-                    if (current.audio.durationMs >= MAX_RECORDING_MS) CaptureControl.ABORT else current.control
+        val recorded = async {
+            try {
+                withContext(captureDispatcher) {
+                    capture.record(current.audio, listenerFor(current)) {
+                        if (current.audio.durationMs >= MAX_RECORDING_MS) CaptureControl.ABORT else current.control
+                    }
                 }
+            } finally {
+                current.audio.close()
             }
+        }
+        select {
+            recorded.onJoin {}
+            streamed.onJoin {}
+        }
+        if (streamed.isCompleted && !streamed.isCancelled) {
+            // The text can be ready before the tail of the recording is, and then the tail is not needed.
+            current.control = CaptureControl.ABORT
+            transcribeAndDeliver(current) { streamed.await() }
+            return@supervisorScope
+        }
+        val peak = try {
+            recorded.await()
         } catch (error: CaptureException) {
             streamed.cancel()
             fail(
@@ -174,8 +206,6 @@ class DictationController(
                 canRetry = false,
             )
             return@supervisorScope
-        } finally {
-            current.audio.close()
         }
         // Still listening means the length limit ended the recording, not the user.
         if (state.value is DictationState.Listening) endRecording(current, CaptureControl.ABORT)
@@ -191,6 +221,8 @@ class DictationController(
     private suspend fun awaitOrResend(current: Session, streamed: Deferred<DictationResult>): DictationResult = try {
         streamed.await()
     } catch (_: UnreachableException) {
+        // Without a tap, a recording may go from a computer to this phone, but never to another computer.
+        connect().let { if (it.onThisPhone) current.backend = it }
         send(current)
     }
 
@@ -201,6 +233,12 @@ class DictationController(
         }
         val result = try {
             transcribe()
+        } catch (_: ModelNotReadyException) {
+            fail(Failure.ModelMissing, canRetry = true)
+            return
+        } catch (error: EngineException) {
+            fail(Failure.Engine(error.message), canRetry = true)
+            return
         } catch (error: ApiException) {
             if (error.code == "no_speech_detected") {
                 fail(Failure.NoSpeech, canRetry = false)
@@ -232,6 +270,7 @@ class DictationController(
             Delivery.COPIED
         }
         session = null
+        mutablePreview.value = ""
         mutableState.value = DictationState.Delivered(delivery)
         if (current.keepHistory) {
             val outcome = when (delivery) {

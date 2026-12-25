@@ -23,17 +23,21 @@
     <string name="panel_listening_compose">Say what to write. Tap the check mark when you’re done.</string>
     <string name="panel_transcribing">Transcribing…</string>
     <string name="panel_composing">Writing…</string>
-    <string name="panel_slow">Still working. Tap to send it again.</string>
+    <string name="panel_slow">Still working. Tap to try again.</string>
     <string name="panel_inserted">Inserted</string>
     <string name="panel_copied">Copied to clipboard</string>
     <string name="panel_password">Dictation is off in password fields</string>
-    <string name="panel_no_server">Connect Kylian to your computer first</string>
+    <string name="panel_no_model">Tap to download the speech model</string>
+    <string name="panel_cpu_unsupported">On-device dictation isn’t supported on this processor. Tap to use a computer instead.</string>
+    <string name="panel_no_server">Tap to connect Kylian to your computer</string>
     <string name="panel_offline">Can’t reach your computer yet. Keep talking, Kylian will try again.</string>
 
     <string name="failure_permission">Kylian needs microphone access. Tap to allow it.</string>
     <string name="failure_microphone">The microphone is busy or unavailable</string>
     <string name="failure_muted">The microphone is off. Check the microphone toggle in Quick Settings.</string>
     <string name="failure_no_speech">Didn’t hear any speech</string>
+    <string name="failure_no_model">Your recording is kept. Tap to download the speech model first.</string>
+    <string name="failure_kept">Your recording is kept. Tap to try again.</string>
     <string name="failure_unreachable">Can’t reach your computer. Your recording is kept. Tap to try again.</string>
     <string name="failure_compose">The AI couldn’t finish. Your recording is kept. Tap to try again.</string>
     <string name="failure_server">%1$s. Tap to try again.</string>
@@ -42,9 +46,31 @@
     <string name="tab_dictation">Dictation</string>
     <string name="tab_dictionary">Dictionary</string>
     <string name="tab_history">History</string>
+    <string name="mode_on_device">On this phone</string>
+    <string name="mode_computer">Your computer</string>
     <string name="setup_done">Done</string>
+
+    <string name="setup_model">Speech model</string>
+    <string name="setup_model_needed">Needed to dictate on this phone. A %1$d MB download, once. Works offline after that.</string>
+    <string name="setup_model_downloading">Downloading… %1$d%% (%2$d / %3$d MB)</string>
+    <string name="setup_model_verifying">Checking the download…</string>
+    <string name="setup_model_ready">Ready · %1$s (%2$d MB, offline)</string>
+    <string name="setup_model_failed">Download failed. Check your connection.</string>
+    <string name="setup_model_no_space">Not enough free space. The model needs %1$d MB.</string>
+    <string name="setup_model_verify_failed">The download was damaged. Please try again.</string>
+    <string name="setup_model_unsupported">This phone’s processor can’t run the speech model. Kylian can use your computer instead.</string>
+    <string name="setup_model_use_computer">Use computer</string>
+    <string name="model_setting">Model</string>
+    <string name="model_dialog_title">Speech model</string>
+    <string name="model_download">Download</string>
+    <string name="model_ultra_detail">Recommended · handles background voices better</string>
+    <string name="model_v3_detail">Official ggml-org Parakeet TDT 0.6B v3</string>
+    <string name="model_downloaded_size">Downloaded (%1$d MB)</string>
+    <string name="model_download_size">%1$d MB download</string>
+    <string name="language_parakeet_auto">Detects 25 European languages automatically</string>
+
     <string name="setup_server">Your computer</string>
-    <string name="setup_server_needed">Tap to connect to the computer that runs Kylian</string>
+    <string name="setup_server_needed">The computer that runs Kylian</string>
     <string name="setup_server_checking">Connecting to %1$s…</string>
     <string name="setup_server_unreachable">Can’t reach %1$s. Check that Kylian is running and that this phone is on the same private network.</string>
     <string name="setup_server_degraded">Connected, but it can’t transcribe yet. Missing: %1$s</string>
@@ -52,10 +78,12 @@
     <string name="setup_server_ready_compose">Connected to %1$s, with AI Compose</string>
     <string name="setup_microphone">Microphone</string>
     <string name="setup_microphone_done">Allowed. Kylian only listens while its keyboard is open.</string>
-    <string name="setup_microphone_needed">Tap to allow microphone access</string>
+    <string name="setup_microphone_needed">Kylian only listens while its keyboard is open</string>
+    <string name="setup_microphone_action">Allow</string>
     <string name="setup_keyboard">Voice keyboard</string>
     <string name="setup_keyboard_done">On. Switch to it with the keyboard button at the bottom of the screen.</string>
-    <string name="setup_keyboard_needed">Tap to turn on “Kylian voice”</string>
+    <string name="setup_keyboard_needed">Turn on “Kylian voice” in Android’s keyboard settings</string>
+    <string name="setup_keyboard_action">Turn on</string>
     <string name="try_it">Try it here</string>
     <string name="try_it_detail">Tap this field, then switch to Kylian with the keyboard button at the bottom right.</string>
     <string name="profile">Profile</string>
@@ -76,7 +104,8 @@
     <string name="server_unreachable">No Kylian backend answered at this address</string>
     <string name="server_local_network">Kylian needs local network access to reach this address</string>
 
-    <string name="dictionary_explanation">Names and words Kylian should spell your way. They apply from your next dictation.</string>
+    <string name="dictionary_explanation">Stored on your computer. Names and words Kylian should spell your way.</string>
+    <string name="dictionary_explanation_local">Stored on this phone. Names and words Kylian should spell your way.</string>
     <string name="dictionary_label">Word or short phrase</string>
     <string name="dictionary_add">Add</string>
     <string name="dictionary_save">Save</string>

@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <dimen name="panel_waveform_height">56dp</dimen>
-    <dimen name="panel_message_height">44dp</dimen>
+    <!-- Three lines of text, at any font size. -->
+    <dimen name="panel_message_height">66sp</dimen>
     <dimen name="panel_buttons_padding">12dp</dimen>
 </resources>

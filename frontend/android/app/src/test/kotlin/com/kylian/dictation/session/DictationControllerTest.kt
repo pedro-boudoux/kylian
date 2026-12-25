@@ -13,6 +13,8 @@ import com.kylian.dictation.audio.AudioFormat
 import com.kylian.dictation.audio.CaptureControl
 import com.kylian.dictation.audio.CaptureListener
 import com.kylian.dictation.audio.PcmBuffer
+import com.kylian.dictation.local.EngineException
+import com.kylian.dictation.local.ModelNotReadyException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -37,7 +39,7 @@ class DictationControllerTest {
         override fun insert(text: String) = accepts.also { if (it) inserted += text }
     }
 
-    private class FakeBackend : DictationBackend {
+    private class FakeBackend(override val onThisPhone: Boolean = false) : DictationBackend {
         val answers = ArrayDeque<suspend () -> DictationResult>()
         val requests = mutableListOf<DictationRequest>()
         val delivered = mutableListOf<Pair<String, DeliveryOutcome>>()
@@ -46,10 +48,19 @@ class DictationControllerTest {
         var cancelled = 0
 
         override suspend fun health() = Health(emptyMap())
-        override suspend fun dictate(audio: PcmBuffer, request: () -> DictationRequest): DictationResult {
+        /** Set to answer as soon as the user is done, without the rest of the recording. */
+        var answersEarly = false
+        var showPreview: (String) -> Unit = {}
+
+        override suspend fun dictate(
+            audio: PcmBuffer,
+            onPreview: (String) -> Unit,
+            request: () -> DictationRequest,
+        ): DictationResult {
             attempts++
+            showPreview = onPreview
             try {
-                while (!audio.isClosed) delay(10)
+                if (answersEarly) audio.userDone.await() else while (!audio.isClosed) delay(10)
                 requests += request()
                 return answers.removeFirst()()
             } catch (error: kotlinx.coroutines.CancellationException) {
@@ -64,11 +75,15 @@ class DictationControllerTest {
     /** Hands over [spokenMs] of audio at once, then waits for the controller to stop it. */
     private class FakeCapture(var spokenMs: Long = 3_000, var peak: Int = 9_000) : AudioCapture {
         @Volatile var stopped = false
+
+        /** Keeps recording after Done until told to stop at once, like a very long tail. */
+        var endlessTail = false
         override fun record(buffer: PcmBuffer, listener: CaptureListener, control: () -> CaptureControl): Int {
             val bytes = (spokenMs * AudioFormat.BYTES_PER_SECOND / 1_000).toInt()
             buffer.append(ByteArray(bytes), bytes)
             listener.onLive()
             while (control() == CaptureControl.CONTINUE) Thread.sleep(1)
+            while (endlessTail && control() != CaptureControl.ABORT) Thread.sleep(1)
             stopped = true
             return peak
         }
@@ -78,10 +93,11 @@ class DictationControllerTest {
 
     private inner class Fixture(scope: TestScope) {
         val backend = FakeBackend()
+        var connected = backend
         val capture = FakeCapture()
         val clipboard = mutableListOf<String>()
         val target = FakeTarget(Any())
-        val controller = DictationController(scope.backgroundScope, Dispatchers.IO, capture, { backend }, clipboard::add)
+        val controller = DictationController(scope.backgroundScope, Dispatchers.IO, capture, { connected }, clipboard::add)
             .also { it.target = target }
         val state get() = controller.state.value
 
@@ -115,6 +131,42 @@ class DictationControllerTest {
         assertEquals(listOf("job" to DeliveryOutcome.INSERTED), f.backend.delivered)
         assertEquals(1, f.backend.attempts)
         assertTrue(f.clipboard.isEmpty())
+    }
+
+    @Test
+    fun deliversWithoutWaitingForTheTailOfTheRecording() = dictationTest { f ->
+        f.backend.answersEarly = true
+        f.backend.answers += { result("Already there.") }
+        f.capture.endlessTail = true
+        f.listen()
+        untilLive(f)
+        f.controller.finish()
+        eventually("delivery") { f.state == DictationState.Delivered(Delivery.INSERTED) }
+        assertEquals(listOf("Already there."), f.target.inserted)
+        eventually("the microphone stops") { f.capture.stopped }
+    }
+
+    @Test
+    fun showsTheTextSoFarOnlyWhileItsDictationIsRunning() = dictationTest { f ->
+        f.backend.answers += { result("Hello there.") }
+        f.listen()
+        untilLive(f)
+        f.backend.showPreview("Hello")
+        assertEquals("Hello", f.controller.preview.value)
+        f.controller.finish()
+        assertEquals("Hello", f.controller.preview.value)
+        eventually("delivery") { f.state is DictationState.Delivered }
+        assertEquals("", f.controller.preview.value)
+
+        f.controller.acknowledge()
+        f.listen()
+        untilLive(f)
+        val cancelled = f.backend.showPreview
+        cancelled("Never mind")
+        f.controller.cancel()
+        assertEquals("", f.controller.preview.value)
+        cancelled("Too late")
+        assertEquals("", f.controller.preview.value)
     }
 
     @Test
@@ -154,6 +206,71 @@ class DictationControllerTest {
         f.controller.retry()
         eventually("delivery") { f.state is DictationState.Delivered }
         assertEquals(listOf("Finally."), f.target.inserted)
+    }
+
+    @Test
+    fun retryUsesTheBackendChosenSince() = dictationTest { f ->
+        repeat(2) { f.backend.answers += { throw UnreachableException() } }
+        f.listen()
+        untilLive(f)
+        f.controller.finish()
+        eventually("failure") { f.state == DictationState.Failed(Failure.Unreachable, canRetry = true) }
+        val computer = f.backend.attempts
+        f.connected = FakeBackend().also { it.answers += { result("Stayed on the phone.") } }
+        f.controller.retry()
+        eventually("delivery") { f.state is DictationState.Delivered }
+        assertEquals(listOf("Stayed on the phone."), f.target.inserted)
+        assertEquals("Nothing more goes to the computer", computer, f.backend.attempts)
+    }
+
+    @Test
+    fun anAutomaticResendFollowsASwitchToThePhone() = dictationTest { f ->
+        val connection = CompletableDeferred<DictationResult>()
+        f.backend.answers += { connection.await() }
+        f.listen()
+        untilLive(f)
+        f.controller.finish()
+        eventually("upload") { f.backend.requests.isNotEmpty() }
+        f.connected = FakeBackend(onThisPhone = true).also { it.answers += { result("Stayed on the phone.") } }
+        connection.completeExceptionally(UnreachableException())
+        eventually("delivery") { f.state is DictationState.Delivered }
+        assertEquals(listOf("Stayed on the phone."), f.target.inserted)
+        assertEquals(1, f.backend.attempts)
+    }
+
+    @Test
+    fun anAutomaticResendNeverGoesToAnotherComputer() = dictationTest { f ->
+        val connection = CompletableDeferred<DictationResult>()
+        f.backend.answers += { connection.await() }
+        f.backend.answers += { result("Same computer.") }
+        f.listen()
+        untilLive(f)
+        f.controller.finish()
+        eventually("upload") { f.backend.requests.isNotEmpty() }
+        val other = FakeBackend()
+        f.connected = other
+        connection.completeExceptionally(UnreachableException())
+        eventually("delivery") { f.state is DictationState.Delivered }
+        assertEquals(listOf("Same computer."), f.target.inserted)
+        assertEquals(0, other.attempts)
+    }
+
+    @Test
+    fun keepsTheRecordingWhileTheModelIsDownloaded() = dictationTest { f ->
+        repeat(2) { f.backend.answers += { throw UnreachableException() } }
+        f.listen()
+        untilLive(f)
+        f.controller.finish()
+        eventually("failure") { f.state is DictationState.Failed }
+        f.connected = FakeBackend().also {
+            it.answers += { throw ModelNotReadyException() }
+            it.answers += { result("Worth the wait.") }
+        }
+        f.controller.retry()
+        eventually("model missing") { f.state == DictationState.Failed(Failure.ModelMissing, canRetry = true) }
+        f.controller.retry()
+        eventually("delivery") { f.state is DictationState.Delivered }
+        assertEquals(listOf("Worth the wait."), f.target.inserted)
     }
 
     @Test
@@ -292,5 +409,23 @@ class DictationControllerTest {
         f.controller.finish()
         eventually("failure") { f.state is DictationState.Failed }
         assertFalse((f.state as DictationState.Failed).canRetry)
+    }
+
+    @Test
+    fun onDeviceErrorsDistinguishMissingModelFromRetryableEngineFailures() = dictationTest { f ->
+        f.backend.answers += { throw ModelNotReadyException() }
+        f.listen()
+        untilLive(f)
+        f.controller.finish()
+        eventually("model missing") { f.state == DictationState.Failed(Failure.ModelMissing, canRetry = true) }
+        f.controller.cancel()
+
+        f.backend.answers += { throw EngineException("Couldn’t load the speech model") }
+        f.listen()
+        untilLive(f)
+        f.controller.finish()
+        eventually("engine failure") {
+            f.state == DictationState.Failed(Failure.Engine("Couldn’t load the speech model"), canRetry = true)
+        }
     }
 }

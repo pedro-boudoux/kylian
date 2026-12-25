@@ -38,7 +38,7 @@ class AddTermActivity : Activity() {
         val app = application as KylianApp
         app.scope.launch {
             val message = try {
-                app.api.addTerms(term)
+                app.vocabularyStore.addTerms(term)
                 app.getString(R.string.added_to_dictionary, term)
             } catch (error: ApiException) {
                 error.message

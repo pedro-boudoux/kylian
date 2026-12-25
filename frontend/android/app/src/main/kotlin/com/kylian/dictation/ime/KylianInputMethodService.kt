@@ -17,6 +17,7 @@ import com.kylian.dictation.R
 import com.kylian.dictation.api.ApiException
 import com.kylian.dictation.api.DictationMode
 import com.kylian.dictation.api.UnreachableException
+import com.kylian.dictation.local.NativeParakeet
 import com.kylian.dictation.session.Delivery
 import com.kylian.dictation.session.DictationState
 import com.kylian.dictation.session.Failure
@@ -55,7 +56,9 @@ class KylianInputMethodService : InputMethodService(), VoicePanel.Actions, TextT
         app.preferences.keyboardSelected = true
         dictation.target = this
         scope.launch {
-            combine(dictation.state, panelContext, ::Pair).collect { (state, context) -> panel?.render(state, context) }
+            combine(dictation.state, panelContext, dictation.preview, ::Triple).collect { (state, context, preview) ->
+                panel?.render(state, context, preview)
+            }
         }
         scope.launch { dictation.state.collect(::onStateChanged) }
         scope.launch {
@@ -74,7 +77,7 @@ class KylianInputMethodService : InputMethodService(), VoicePanel.Actions, TextT
     override fun onCreateInputView(): View {
         val created = VoicePanel(ContextThemeWrapper(this, R.style.Theme_Kylian_Panel), this)
         panel = created
-        created.render(dictation.state.value, panelContext.value)
+        created.render(dictation.state.value, panelContext.value, dictation.preview.value)
         return created.view
     }
 
@@ -94,7 +97,8 @@ class KylianInputMethodService : InputMethodService(), VoicePanel.Actions, TextT
         keepsHistory = attribute.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING == 0
         dictation.fieldChanged()
         val password = attribute.isPassword()
-        panelContext.update { it.copy(passwordField = password) }
+        val insideKylian = attribute.packageName == packageName
+        panelContext.update { it.copy(passwordField = password, insideKylian = insideKylian) }
         if (password) dictation.stopListening()
     }
 
@@ -105,12 +109,29 @@ class KylianInputMethodService : InputMethodService(), VoicePanel.Actions, TextT
 
     override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
         super.onStartInputView(info, restarting)
-        panelContext.update { it.copy(serverConfigured = app.preferences.settings.value.serverUrl != null) }
+        val onDevice = app.isOnDevice
+        if (onDevice) app.modelManager.refreshInstalled()
+        val cpuSupported = !onDevice || NativeParakeet.isCpuSupported()
+        val ready = app.isReadyToDictate
+        panelContext.update {
+            it.copy(
+                onDevice = onDevice,
+                ready = ready,
+                cpuSupported = cpuSupported,
+                serverReachable = if (onDevice) true else it.serverReachable,
+                composeAvailable = if (onDevice) false else it.composeAvailable,
+                mode = if (onDevice) DictationMode.STANDARD else it.mode,
+            )
+        }
+        if (onDevice && ready) {
+            // Overlap the ~0.6 s native model load with microphone startup and the first words.
+            app.parakeetEngine.warmUp()
+        }
         val switchedHere = startWhenShown
         startWhenShown = false
         val unsent = (dictation.state.value as? DictationState.Failed)?.canRetry == true
         if (switchedHere && !unsent && app.preferences.settings.value.startOnSwitch) startDictation()
-        if (!restarting) checkServer()
+        if (!onDevice && !restarting) checkServer()
     }
 
     override fun onWindowHidden() {
@@ -123,12 +144,13 @@ class KylianInputMethodService : InputMethodService(), VoicePanel.Actions, TextT
 
     private fun startDictation() {
         val context = panelContext.value
-        if (context.passwordField || !context.serverConfigured) return
+        if (context.passwordField || !context.ready) return
         dictation.start(context.mode, app.preferences.settings.value.dictation)
     }
 
     private fun checkServer() {
-        if (!panelContext.value.serverConfigured) return
+        val context = panelContext.value
+        if (context.onDevice || !context.ready) return
         scope.launch {
             val health = try {
                 app.api.health()
@@ -138,6 +160,7 @@ class KylianInputMethodService : InputMethodService(), VoicePanel.Actions, TextT
                 null
             }
             panelContext.update {
+                if (it.onDevice) return@update it
                 val canCompose = health?.canCompose ?: false
                 it.copy(
                     serverReachable = health != null,
@@ -187,13 +210,14 @@ class KylianInputMethodService : InputMethodService(), VoicePanel.Actions, TextT
             is DictationState.Listening -> dictation.finish()
             is DictationState.Transcribing -> dictation.retry()
             is DictationState.Failed -> when {
+                state.failure == Failure.ModelMissing && !panelContext.value.ready -> onOpenApp()
                 state.failure == Failure.MicrophonePermission &&
                     checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED -> onOpenApp()
                 state.canRetry -> dictation.retry()
                 else -> startDictation()
             }
             DictationState.Idle, is DictationState.Delivered ->
-                if (panelContext.value.serverConfigured) startDictation() else onOpenApp()
+                if (panelContext.value.ready) startDictation() else onOpenApp()
         }
     }
 
@@ -217,7 +241,10 @@ class KylianInputMethodService : InputMethodService(), VoicePanel.Actions, TextT
     override fun onEnter() = sendKeyChar('\n')
 
     override fun onOpenApp() {
-        startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        startActivity(
+            Intent(MainActivity.ACTION_SETUP, null, this, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
     }
 
     private fun EditorInfo.isPassword(): Boolean {

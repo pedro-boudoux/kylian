@@ -19,7 +19,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -50,6 +53,8 @@ private const val PAGE_SIZE = 50
 @Composable
 fun HistoryScreen(app: KylianApp, modifier: Modifier = Modifier) {
     val scope = rememberCoroutineScope()
+    val settings by app.preferences.settings.collectAsState()
+    var resumes by remember { mutableIntStateOf(0) }
     var items by remember { mutableStateOf<List<HistoryItem>?>(null) }
     var total by remember { mutableStateOf(0L) }
     var loading by remember { mutableStateOf(false) }
@@ -57,7 +62,7 @@ fun HistoryScreen(app: KylianApp, modifier: Modifier = Modifier) {
     var open by remember { mutableStateOf<HistoryDetail?>(null) }
     val unreachable = stringResource(R.string.history_unreachable)
 
-    /** Runs one backend request at a time and turns any failure into a message. */
+    /** Runs one store request at a time and turns any failure into a message. */
     fun request(work: suspend () -> Unit) {
         if (loading) return
         loading = true
@@ -65,13 +70,30 @@ fun HistoryScreen(app: KylianApp, modifier: Modifier = Modifier) {
     }
 
     fun load(offset: Int) = request {
-        val page = app.api.history(PAGE_SIZE, offset)
+        val page = app.historyStore.history(PAGE_SIZE, offset)
         val known = if (offset == 0) emptyList() else items.orEmpty()
         items = (known + page.items).distinctBy(HistoryItem::id)
         total = page.total
     }
 
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { load(0) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { resumes++ }
+    LaunchedEffect(resumes, settings.engineMode, settings.serverUrl) {
+        items = null
+        total = 0L
+        problem = null
+        loading = true
+        try {
+            val page = app.historyStore.history(PAGE_SIZE, 0)
+            items = page.items.distinctBy(HistoryItem::id)
+            total = page.total
+        } catch (_: UnreachableException) {
+            problem = unreachable
+        } catch (error: ApiException) {
+            problem = error.message
+        } finally {
+            loading = false
+        }
+    }
 
     PullToRefreshBox(isRefreshing = loading, onRefresh = { load(0) }, modifier = modifier.fillMaxSize()) {
         val shown = items
@@ -92,7 +114,7 @@ fun HistoryScreen(app: KylianApp, modifier: Modifier = Modifier) {
                 }
             }
             items(shown.orEmpty(), key = HistoryItem::id) { item ->
-                HistoryRow(item) { request { open = app.api.historyDetail(item.id) } }
+                HistoryRow(item) { request { open = app.historyStore.historyDetail(item.id) } }
             }
             if (shown != null && shown.size < total) {
                 item {
@@ -115,7 +137,7 @@ fun HistoryScreen(app: KylianApp, modifier: Modifier = Modifier) {
             },
             onDelete = {
                 request {
-                    app.api.deleteHistory(detail.id)
+                    app.historyStore.deleteHistory(detail.id)
                     items = items?.filterNot { it.id == detail.id }
                     total--
                     open = null
@@ -123,8 +145,8 @@ fun HistoryScreen(app: KylianApp, modifier: Modifier = Modifier) {
             },
             onRetry = {
                 request {
-                    open = app.api.regenerate(detail.id)
-                    items = app.api.history(PAGE_SIZE, 0).items
+                    open = app.historyStore.regenerate(detail.id)
+                    items = app.historyStore.history(PAGE_SIZE, 0).items
                 }
             },
         )

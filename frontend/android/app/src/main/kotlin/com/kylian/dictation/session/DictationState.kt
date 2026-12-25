@@ -28,10 +28,12 @@ sealed interface Failure {
     /** The system handed over pure silence: usually the microphone privacy toggle. */
     data object MicrophoneMuted : Failure
     data object NoSpeech : Failure
+    data object ModelMissing : Failure
     data object Unreachable : Failure
 
     /** The speech was understood, but the AI step produced nothing to insert. */
     data object ComposeFailed : Failure
+    data class Engine(val message: String) : Failure
     data class Server(val message: String) : Failure
 }
 

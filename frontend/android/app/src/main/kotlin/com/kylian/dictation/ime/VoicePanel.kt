@@ -8,6 +8,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowInsets
 import android.widget.ImageButton
+import android.widget.ScrollView
 import android.widget.TextView
 import com.kylian.dictation.R
 import com.kylian.dictation.api.DictationMode
@@ -21,8 +22,12 @@ data class PanelContext(
     val mode: DictationMode = DictationMode.STANDARD,
     val composeAvailable: Boolean = false,
     val passwordField: Boolean = false,
-    val serverConfigured: Boolean = true,
+    val onDevice: Boolean = true,
+    val ready: Boolean = true,
+    val cpuSupported: Boolean = true,
     val serverReachable: Boolean = true,
+    /** The text field belongs to Kylian itself, so a button that opens Kylian would do nothing. */
+    val insideKylian: Boolean = false,
 )
 
 /** The keyboard-sized voice panel. It only draws state and reports taps. */
@@ -41,11 +46,14 @@ class VoicePanel(context: Context, private val actions: Actions) {
     val view: View = LayoutInflater.from(context).inflate(R.layout.panel, null)
     private val waveform: WaveformView = view.findViewById(R.id.waveform)
     private val message: TextView = view.findViewById(R.id.message)
+    private val preview: TextView = view.findViewById(R.id.preview)
+    private val previewScroll: ScrollView = view.findViewById(R.id.preview_scroll)
     private val timer: TextView = view.findViewById(R.id.timer)
     private val main: ImageButton = view.findViewById(R.id.main)
     private val leave: ImageButton = view.findViewById(R.id.leave)
     private val dictationChip: TextView = view.findViewById(R.id.mode_dictation)
     private val composeChip: TextView = view.findViewById(R.id.mode_compose)
+    private val settings: View = view.findViewById(R.id.settings)
 
     init {
         main.onTap(actions::onMain)
@@ -54,8 +62,12 @@ class VoicePanel(context: Context, private val actions: Actions) {
         composeChip.onTap { actions.onMode(DictationMode.AI_COMPOSE) }
         view.findViewById<View>(R.id.space).onTap(actions::onSpace)
         view.findViewById<View>(R.id.enter).onTap(actions::onEnter)
-        view.findViewById<View>(R.id.settings).onTap(actions::onOpenApp)
+        settings.onTap(actions::onOpenApp)
         repeatWhileHeld(view.findViewById(R.id.backspace), actions::onBackspace)
+        // The newest words are the interesting ones.
+        preview.addOnLayoutChangeListener { _, _, _, _, bottom, _, _, _, _ ->
+            previewScroll.scrollTo(0, (bottom - previewScroll.height).coerceAtLeast(0))
+        }
         view.setOnApplyWindowInsetsListener { panel, insets ->
             val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
             panel.setPadding(bars.left, panel.paddingTop, bars.right, bars.bottom)
@@ -63,9 +75,16 @@ class VoicePanel(context: Context, private val actions: Actions) {
         }
     }
 
-    fun render(state: DictationState, context: PanelContext) {
+    fun render(state: DictationState, context: PanelContext, text: String) {
         val resources = view.resources
         message.text = messageFor(state, context)
+        // The words themselves show that Kylian is listening, but not that something needs a tap.
+        val showText = text.isNotEmpty() && !context.passwordField &&
+            (state is DictationState.Listening || (state is DictationState.Transcribing && !state.slow))
+        if (preview.text.toString() != text) preview.text = text
+        previewScroll.visibility = if (showText) View.VISIBLE else View.INVISIBLE
+        message.visibility = if (showText) View.INVISIBLE else View.VISIBLE
+        settings.visibility = if (context.insideKylian) View.GONE else View.VISIBLE
 
         val unsent = state is DictationState.Failed && state.canRetry
         val busy = state is DictationState.Listening || state is DictationState.Transcribing || unsent
@@ -119,16 +138,21 @@ class VoicePanel(context: Context, private val actions: Actions) {
         if (failure is Failure.Server) {
             return resources.getString(R.string.failure_server, failure.message.trimEnd('.'))
         }
+        if (failure is Failure.Engine) {
+            return resources.getString(R.string.failure_server, failure.message.trimEnd('.'))
+        }
         return resources.getText(
             when (state) {
                 DictationState.Idle -> when {
                     context.passwordField -> R.string.panel_password
-                    !context.serverConfigured -> R.string.panel_no_server
+                    context.onDevice && !context.cpuSupported -> R.string.panel_cpu_unsupported
+                    !context.ready && context.onDevice -> R.string.panel_no_model
+                    !context.ready -> R.string.panel_no_server
                     else -> R.string.panel_idle
                 }
                 is DictationState.Listening -> when {
                     !state.live -> R.string.panel_starting
-                    !context.serverReachable -> R.string.panel_offline
+                    !context.onDevice && !context.serverReachable -> R.string.panel_offline
                     state.mode == DictationMode.AI_COMPOSE -> R.string.panel_listening_compose
                     else -> R.string.panel_listening
                 }
@@ -146,7 +170,8 @@ class VoicePanel(context: Context, private val actions: Actions) {
                     Failure.MicrophoneUnavailable -> R.string.failure_microphone
                     Failure.MicrophoneMuted -> R.string.failure_muted
                     Failure.NoSpeech -> R.string.failure_no_speech
-                    Failure.Unreachable, is Failure.Server -> R.string.failure_unreachable
+                    Failure.ModelMissing -> if (context.ready) R.string.failure_kept else R.string.failure_no_model
+                    Failure.Unreachable, is Failure.Server, is Failure.Engine -> R.string.failure_unreachable
                     Failure.ComposeFailed -> R.string.failure_compose
                 }
             },

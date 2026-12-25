@@ -1,5 +1,6 @@
 package com.kylian.dictation.audio
 
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -43,5 +44,14 @@ class AudioTest {
         assertEquals(Loudness(0, 0f), Loudness.of(ByteArray(640), 640))
         val loud = ByteArray(640) { if (it % 2 == 1) 0x20 else 0 }
         assertTrue(Loudness.of(loud, 640).level > 0.9f)
+    }
+
+    @Test
+    fun doneCountsTheSliceTheMicrophoneIsStillFilling() = runTest {
+        val buffer = PcmBuffer()
+        buffer.append(ByteArray(AudioFormat.SLICE_BYTES), AudioFormat.SLICE_BYTES)
+        buffer.markUserDone()
+        buffer.append(ByteArray(AudioFormat.SLICE_BYTES), AudioFormat.SLICE_BYTES)
+        assertEquals(buffer.size / AudioFormat.BYTES_PER_SAMPLE, buffer.userDone.await())
     }
 }
