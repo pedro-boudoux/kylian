@@ -26,10 +26,11 @@ Implemented for Standard Dictation:
 - SQLite processing and delivery history.
 - Native macOS shortcuts for Standard Dictation and AI Compose, selectable microphone input, recording, overlay, insertion, clipboard fallback, menu bar, preferences, profiles, and responsive history UI.
 - AI Compose with typed success/failure outcomes, raw-request recovery, local regeneration, built-in Standard profile selection, and linked history versions.
-- Live transcription of a recording in progress, with previews in the Linux client.
+- Live transcription of a recording in progress, with previews in the Linux client and, when it transcribes on the phone, the Android app.
 - Transcription on the iPhone itself, inside the keyboard, with no node or connection, and a choice of two speech models.
 - Dictation on the iPhone in several languages, even in one sentence, and a dictionary that learns from your corrections.
 - A full iOS keyboard with keys laid out like Apple's, and AI Compose on the phone or a computer.
+- AI Compose in the Android app, on the phone with a downloaded model, or on your computer.
 - Structured fatal errors and typed cleanup/delivery outcomes.
 - A repository-root development launcher for the backend and macOS app.
 
@@ -37,9 +38,9 @@ Explicitly deferred:
 
 - AI Edit Selection.
 - Profile-specific shortcuts, custom profiles, and vocabulary screens in the macOS and Linux clients.
-- Partial transcripts while speaking in the macOS, iOS, and Android clients.
+- Partial transcripts while speaking in the macOS and iOS clients, and in the Android app when it uses a computer.
 - Native whisper bindings.
-- Production backend bundling, automatic backend lifecycle management, model downloads outside the iOS app, and full onboarding.
+- Production backend bundling, automatic backend lifecycle management, model downloads outside the iOS and Android apps, and full onboarding.
 - Windows and browser clients.
 - Cloud services, accounts, sync, billing, and telemetry.
 - Audio persistence.

@@ -8,6 +8,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -23,7 +24,7 @@ import java.net.Socket
 class KylianApiTest {
     private val server = ServerSocket(0, 5, InetAddress.getLoopbackAddress())
     private val api = KylianApi("http://127.0.0.1:${server.localPort}/prefix")
-    private val standard = DictationRequest(DictationMode.STANDARD, "very_casual", "en")
+    private val standard = DictationRequest(DictationMode.STANDARD, "en")
 
     @After
     fun closeServer() = server.close()
@@ -50,12 +51,35 @@ class KylianApiTest {
                     assertTrue(rest.contains("\u0002\u0002"))
                     assertTrue(rest.contains("name=\"mode\"\r\n\r\nai_compose\r\n--"))
                     assertTrue(rest.contains("name=\"language\"\r\n\r\nen\r\n--"))
-                    // The backend rejects AI Compose requests that name a profile.
                     assertFalse(rest.contains("name=\"profile\""))
                     socket.answer(200, DICTATION_JSON)
                 }
             }
             assertEquals("hello there", result.await().finalText)
+        }
+    }
+
+    @Test
+    fun neitherModeSendsAProfile() = runBlocking {
+        for (mode in DictationMode.entries) {
+            val audio = PcmBuffer().apply {
+                append(ByteArray(CHUNK), CHUNK)
+                close()
+            }
+            val result = async(Dispatchers.IO) { api.dictate(audio) { DictationRequest(mode, "en") } }
+            withTimeout(TIMEOUT_MS) {
+                withContext(Dispatchers.IO) {
+                    server.accept().use { socket ->
+                        socket.getInputStream().readUntil("\r\n\r\n")
+                        val body = socket.getInputStream().readUntil("0\r\n\r\n")
+                        assertTrue(body.contains("name=\"mode\"\r\n\r\n${mode.wire}\r\n--"))
+                        assertTrue(body.contains("name=\"language\"\r\n\r\nen\r\n--"))
+                        assertFalse(body.contains("name=\"profile\""))
+                        socket.answer(200, DICTATION_JSON)
+                    }
+                }
+                assertEquals("hello there", result.await().finalText)
+            }
         }
     }
 
@@ -100,6 +124,64 @@ class KylianApiTest {
         assertEquals("vocabulary_not_found", error.code)
     }
 
+    @Test
+    fun composesOnTheServerWithUtf8Text() = runBlocking {
+        val prompt = "Write a note about café and mañana"
+        val result = async(Dispatchers.IO) { api.compose(prompt) }
+        withTimeout(TIMEOUT_MS) {
+            withContext(Dispatchers.IO) {
+                server.accept().use { socket ->
+                    val input = socket.getInputStream()
+                    val head = input.readUntil("\r\n\r\n")
+                    assertTrue(head, head.startsWith("POST /prefix/v1/compose HTTP/1.1"))
+                    val body = input.readJsonBody(head)
+                    val json = JSONObject(body)
+                    assertEquals(listOf("text"), json.keys().asSequence().toList())
+                    assertEquals(prompt, json.getString("text"))
+                    socket.answer(200, """{"text":"Note about café and mañana."}""")
+                }
+            }
+            assertEquals("Note about café and mañana.", result.await())
+        }
+    }
+
+    @Test
+    fun surfacesComposeErrorsAndUnsupportedBackends() {
+        val disabled = assertThrows(ApiException::class.java) {
+            respondTo(422, """{"error":{"code":"ai_engine_disabled","message":"AI is off"}}""") {
+                api.compose("Write a note")
+            }
+        }
+        assertEquals("ai_engine_disabled", disabled.code)
+        assertThrows(UnsupportedException::class.java) {
+            respondTo(404, "") { api.compose("Write a note") }
+        }
+    }
+
+    @Test
+    fun cancellingComposeClosesTheConnectionAtOnce() = runBlocking {
+        val call = launch(Dispatchers.IO) { api.compose("Write a note") }
+        withTimeout(TIMEOUT_MS) {
+            withContext(Dispatchers.IO) {
+                server.accept().use { socket ->
+                    val input = socket.getInputStream()
+                    val head = input.readUntil("\r\n\r\n")
+                    input.readJsonBody(head)
+                    call.cancelAndJoin()
+                    // The server sees EOF right away instead of waiting for readTimeout.
+                    assertEquals(-1, input.read())
+                }
+            }
+        }
+    }
+
+    @Test
+    fun healthDistinguishesWritingFromFullRemoteCompose() {
+        val writerOnly = Health(mapOf("ollama" to "ready"))
+        assertTrue(writerOnly.canWrite)
+        assertFalse(writerOnly.canCompose)
+    }
+
     private fun respondTo(status: Int, body: String, call: suspend () -> Unit) = runBlocking {
         val serving = launch(Dispatchers.IO) {
             server.accept().use {
@@ -115,11 +197,19 @@ class KylianApiTest {
     }
 
     private fun Socket.answer(status: Int, body: String) = getOutputStream().run {
+        val bytes = body.toByteArray()
         write(
-            "HTTP/1.1 $status Status\r\nLocation: /elsewhere\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n$body"
-                .toByteArray(),
+            "HTTP/1.1 $status Status\r\nLocation: /elsewhere\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
+                .toByteArray() + bytes,
         )
         flush()
+    }
+
+    private fun InputStream.readJsonBody(head: String): String {
+        val length = Regex("(?im)^Content-Length:\\s*(\\d+)\\r?$").find(head)!!.groupValues[1].toInt()
+        val bytes = readNBytes(length)
+        assertEquals(length, bytes.size)
+        return bytes.decodeToString()
     }
 
     private fun InputStream.readUntil(marker: String): String {

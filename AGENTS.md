@@ -116,6 +116,8 @@ The backend must remain platform-neutral. Do not add macOS shortcut, Accessibili
 
 - A node is any computer running the backend. It must work on Linux, macOS, and Windows, so nothing it needs may be Apple-only.
 - The iOS app chooses between nodes, and owns its dictation history and personal dictionary, so nodes stay interchangeable. The macOS, Linux, and Android clients each use one backend, which keeps their history and vocabulary.
+- When the Android app transcribes on the phone, its audio, history, and dictionary stay there. AI Compose uses the writing model on the phone if it is downloaded. Otherwise the text of the request goes to `POST /v1/compose` on the user's computer, and the keyboard contacts that computer only after the user picks AI Compose. If neither can write, it types the spoken words.
+- Android's writing model runs in its own process (`WriterService`), so it can't take the keyboard down. Its rules follow `Composer.swift`; test changes to `WriterPrompt.kt` against the real model.
 - The order of the node list is its priority. On iOS, an entry that knows more of the user's languages comes first, because a model writes nonsense for a language it doesn't know. The iOS app keeps all of a dictation's audio in memory until it has a transcript, so any node can take over.
 - "This iPhone" in that list is not a node. It is an iOS feature that uses Apple's speech model or Parakeet Ultra, so it may be Apple-only. It must give the same text as a node: `backend/src/cleanup.rs` and `TranscriptCleanup.swift` share the fixture `backend/tests/fixtures/cleanup.json`.
 - Parakeet on the iPhone runs inside the keyboard, where iOS stops anything that uses too much memory. `Packages/Parakeet` wraps the library, and `PhoneParakeet.swift` guards every load. The limit isn't enforced in the simulator, so test changes to either on a real iPhone, in the keyboard.
@@ -367,10 +369,10 @@ Unless the active milestone or user explicitly brings them into scope, do not im
 - Custom profiles.
 - Vocabulary management screens in the macOS and Linux clients.
 - History regeneration and version chains.
-- Partial transcripts while speaking in clients other than Linux.
+- Partial transcripts while speaking in clients other than Linux and Android.
 - Native whisper bindings.
 - Production backend bundling.
-- Model download UI in clients other than iOS.
+- Model download UI in clients other than iOS and Android.
 - Full onboarding.
 - Clients other than macOS, iOS, Linux, and Android.
 - Cloud sync.

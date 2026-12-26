@@ -16,7 +16,10 @@ data class Health(val components: Map<String, String>) {
     /** Everything Standard Dictation needs. Ollama and history are optional. */
     val canTranscribe: Boolean
         get() = listOf("ffmpeg", "whisper", "model").all { components[it] == READY }
-    val canCompose: Boolean get() = canTranscribe && components["ollama"] == READY
+
+    /** Enough for AI Compose when the phone has already transcribed the request. */
+    val canWrite: Boolean get() = components["ollama"] == READY
+    val canCompose: Boolean get() = canTranscribe && canWrite
     val missing: List<String> get() = components.filterValues { it == "unavailable" }.keys.toList()
 
     companion object {
@@ -25,17 +28,6 @@ data class Health(val components: Map<String, String>) {
         fun parse(json: JSONObject): Health {
             val components = json.getJSONObject("components")
             return Health(components.keys().asSequence().associateWith(components::getString))
-        }
-    }
-}
-
-data class Profile(val id: String, val name: String, val description: String) {
-    companion object {
-        fun parseList(json: JSONObject): List<Profile> = json.getJSONArray("profiles").let { items ->
-            List(items.length()) { index ->
-                val item = items.getJSONObject(index)
-                Profile(item.getString("id"), item.getString("name"), item.getString("description"))
-            }
         }
     }
 }

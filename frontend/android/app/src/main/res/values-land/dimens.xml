@@ -2,6 +2,6 @@
 <!-- Leaves room for the text field above the panel. -->
 <resources>
     <dimen name="panel_waveform_height">20dp</dimen>
-    <dimen name="panel_message_height">28dp</dimen>
+    <dimen name="panel_message_height">44sp</dimen>
     <dimen name="panel_buttons_padding">4dp</dimen>
 </resources>

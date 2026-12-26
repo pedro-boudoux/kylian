@@ -29,44 +29,80 @@ open class UnreachableException(cause: Exception? = null) : Exception(cause)
 /** The backend does not know the address, most likely because it is older than the feature. */
 class UnsupportedException : UnreachableException()
 
-data class DictationRequest(val mode: DictationMode, val profile: String, val language: String?)
+data class DictationRequest(val mode: DictationMode, val language: String?)
 
 interface DictationBackend {
+    /** Recordings given to it never leave the phone. */
+    val onThisPhone: Boolean get() = false
+
     suspend fun health(): Health
 
     /**
      * Uploads [audio] while it is still being recorded, then returns the transcript. [request] is
-     * read once the buffer is closed, so the user can change the mode while speaking.
+     * read once the buffer is closed, so the user can change the mode while speaking. [onPreview]
+     * gets the text so far, from backends that have it before the recording ends.
      */
-    suspend fun dictate(audio: PcmBuffer, request: () -> DictationRequest): DictationResult
-    suspend fun reportDelivery(id: String, outcome: DeliveryOutcome)
+    suspend fun dictate(
+        audio: PcmBuffer,
+        onPreview: (String) -> Unit = {},
+        request: () -> DictationRequest,
+    ): DictationResult
+
+    /** [written] is the text a [Writer] made of the transcript, for backends that cannot compose. */
+    suspend fun reportDelivery(id: String, outcome: DeliveryOutcome, written: String? = null)
     suspend fun deleteHistory(id: String)
 }
 
+interface VocabularyStore {
+    suspend fun vocabulary(): Vocabulary
+    suspend fun addTerms(text: String)
+    suspend fun changeTerm(id: String, term: String)
+    suspend fun deleteTerm(id: String)
+}
+
+interface HistoryStore {
+    suspend fun history(limit: Int, offset: Int): HistoryPage
+    suspend fun historyDetail(id: String): HistoryDetail
+    suspend fun deleteHistory(id: String)
+    suspend fun regenerate(id: String): HistoryDetail
+}
+
+/** A computer that writes what a spoken request asks for. It is given the text only, never the audio. */
+interface Writer {
+    /** Asked while the user is still talking, so a writer can use that time to get ready. */
+    suspend fun canWrite(): Boolean
+    suspend fun compose(request: String): String
+}
+
 /** Talks to one server for its whole life, so a dictation never moves to a different one halfway. */
-class KylianApi(private val serverUrl: String?) : DictationBackend {
+class KylianApi(private val serverUrl: String?) : DictationBackend, VocabularyStore, HistoryStore, Writer {
 
     override suspend fun health(): Health = decodeResponse { Health.parse(get("/health", HEALTH_TIMEOUT_MS)) }
 
-    suspend fun profiles(): List<Profile> = decodeResponse { Profile.parseList(get("/v1/profiles")) }
-
-    suspend fun history(limit: Int, offset: Int): HistoryPage =
+    override suspend fun history(limit: Int, offset: Int): HistoryPage =
         decodeResponse { HistoryPage.parse(get("/v1/history?limit=$limit&offset=$offset")) }
 
-    suspend fun historyDetail(id: String): HistoryDetail = decodeResponse { HistoryDetail.parse(get("/v1/history/$id")) }
+    override suspend fun historyDetail(id: String): HistoryDetail = decodeResponse { HistoryDetail.parse(get("/v1/history/$id")) }
 
-    suspend fun regenerate(id: String): HistoryDetail =
+    override suspend fun regenerate(id: String): HistoryDetail =
         decodeResponse {
             HistoryDetail.parse(sendJson("POST", "/v1/history/$id/regenerate", JSONObject(), TRANSCRIPTION_TIMEOUT_MS))
         }
 
-    suspend fun vocabulary(): Vocabulary = decodeResponse { Vocabulary.parse(get("/v1/vocabulary")) }
+    override suspend fun canWrite(): Boolean = health().canWrite
+
+    /** The server keeps neither the request nor what it wrote. */
+    override suspend fun compose(request: String): String = decodeResponse {
+        sendJson("POST", "/v1/compose", JSONObject().put("text", request), COMPOSE_TIMEOUT_MS).getString("text")
+    }
+
+    override suspend fun vocabulary(): Vocabulary = decodeResponse { Vocabulary.parse(get("/v1/vocabulary")) }
 
     /**
      * Adds a word or phrase, or a list with one per line. A list is added as a whole or not at all,
      * and the backend names the line it refuses.
      */
-    suspend fun addTerms(text: String) {
+    override suspend fun addTerms(text: String) {
         val lines = text.lines()
         decodeResponse {
             if (lines.size == 1) {
@@ -77,13 +113,13 @@ class KylianApi(private val serverUrl: String?) : DictationBackend {
         }
     }
 
-    suspend fun changeTerm(id: String, term: String) {
+    override suspend fun changeTerm(id: String, term: String) {
         decodeResponse {
             sendJson("PUT", "/v1/vocabulary/$id", JSONObject().put("term", term), DEFAULT_TIMEOUT_MS)
         }
     }
 
-    suspend fun deleteTerm(id: String) {
+    override suspend fun deleteTerm(id: String) {
         call("DELETE", "/v1/vocabulary/$id", DEFAULT_TIMEOUT_MS) { readBody() }
     }
 
@@ -91,13 +127,17 @@ class KylianApi(private val serverUrl: String?) : DictationBackend {
         call("DELETE", "/v1/history/$id", DEFAULT_TIMEOUT_MS) { readBody() }
     }
 
-    override suspend fun reportDelivery(id: String, outcome: DeliveryOutcome) {
+    override suspend fun reportDelivery(id: String, outcome: DeliveryOutcome, written: String?) {
         decodeResponse {
             sendJson("PUT", "/v1/history/$id/delivery", JSONObject().put("status", outcome.wire), DEFAULT_TIMEOUT_MS)
         }
     }
 
-    override suspend fun dictate(audio: PcmBuffer, request: () -> DictationRequest): DictationResult {
+    override suspend fun dictate(
+        audio: PcmBuffer,
+        onPreview: (String) -> Unit,
+        request: () -> DictationRequest,
+    ): DictationResult {
         val boundary = "kylian-${UUID.randomUUID()}"
         val body = call("POST", "/v1/dictate", TRANSCRIPTION_TIMEOUT_MS) {
             doOutput = true
@@ -135,7 +175,6 @@ class KylianApi(private val serverUrl: String?) : DictationBackend {
         }
         val final = request()
         field("mode", final.mode.wire)
-        if (final.mode == DictationMode.STANDARD) field("profile", final.profile)
         final.language?.let { field("language", it) }
         out.write("\r\n--$boundary--\r\n".toByteArray())
     }
@@ -212,6 +251,7 @@ class KylianApi(private val serverUrl: String?) : DictationBackend {
         const val HEALTH_TIMEOUT_MS = 5_000
         const val DEFAULT_TIMEOUT_MS = 15_000
         const val TRANSCRIPTION_TIMEOUT_MS = 300_000
+        const val COMPOSE_TIMEOUT_MS = 60_000
         const val READ_BUFFER_BYTES = 32_000
     }
 }
