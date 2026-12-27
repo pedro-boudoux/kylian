@@ -6,7 +6,8 @@ import java.nio.ByteOrder
 /** 16 kHz mono 16-bit PCM: what the backend normalizes to, so nothing is lost to resampling. */
 object AudioFormat {
     const val SAMPLE_RATE = 16_000
-    const val BYTES_PER_SECOND = SAMPLE_RATE * 2
+    const val BYTES_PER_SAMPLE = 2
+    const val BYTES_PER_SECOND = SAMPLE_RATE * BYTES_PER_SAMPLE
     const val WAV_HEADER_BYTES = 44
 
     /** Audio is recorded and sent in slices of 40 ms, so the backend hears a pause as it happens. */

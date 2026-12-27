@@ -5,13 +5,27 @@ import com.kylian.dictation.api.DictationMode
 sealed interface DictationState {
     data object Idle : DictationState
 
-    /** [live] turns true with the first audio, which is when the user can safely start talking. */
-    data class Listening(val mode: DictationMode, val live: Boolean = false) : DictationState
+    /**
+     * [live] turns true with the first audio, which is when the user can safely start talking.
+     * [composeProblem] says, before the user is done, that AI Compose is going to type their words as spoken.
+     */
+    data class Listening(
+        val mode: DictationMode,
+        val live: Boolean = false,
+        val composeProblem: ComposeProblem? = null,
+    ) : DictationState
 
     /** [slow] offers a resend, for connections that died without telling either side. */
     data class Transcribing(val mode: DictationMode, val slow: Boolean = false) : DictationState
 
-    data class Delivered(val delivery: Delivery) : DictationState
+    /**
+     * This phone has the spoken request, and a language model is writing. [slow] offers to use the
+     * words as they were spoken instead of waiting longer. It ends when the text starts to appear.
+     */
+    data class Composing(val slow: Boolean = false) : DictationState
+
+    /** [composeProblem] is why the text is what the user said, and not what they asked for. */
+    data class Delivered(val delivery: Delivery, val composeProblem: ComposeProblem? = null) : DictationState
 
     data class Failed(val failure: Failure, val canRetry: Boolean) : DictationState
 }
@@ -21,6 +35,9 @@ data class Meter(val level: Float = 0f, val elapsedMs: Long = 0)
 
 enum class Delivery { INSERTED, COPIED }
 
+/** Why nothing wrote a request that was transcribed on this phone. */
+enum class ComposeProblem { UNREACHABLE, OUTDATED, NO_MODEL, TOO_SLOW, FAILED }
+
 sealed interface Failure {
     data object MicrophonePermission : Failure
     data object MicrophoneUnavailable : Failure
@@ -28,10 +45,12 @@ sealed interface Failure {
     /** The system handed over pure silence: usually the microphone privacy toggle. */
     data object MicrophoneMuted : Failure
     data object NoSpeech : Failure
+    data object ModelMissing : Failure
     data object Unreachable : Failure
 
     /** The speech was understood, but the AI step produced nothing to insert. */
     data object ComposeFailed : Failure
+    data class Engine(val message: String) : Failure
     data class Server(val message: String) : Failure
 }
 
@@ -45,7 +64,15 @@ interface TextTarget {
 
     /** False for fields that asked keyboards not to remember what is typed. */
     val keepsHistory: Boolean
-    fun insert(text: String): Boolean
+
+    /** Types what is new in a [text] that is still being written, in fields where it can be taken back. */
+    fun type(text: String) = Unit
+
+    /** Completes what [type] started, or replaces it if [text] turned out to be different. */
+    suspend fun insert(text: String): Boolean
+
+    /** Removes what [type] typed. */
+    fun takeBack() = Unit
 }
 
-data class DictationSettings(val profile: String, val language: String?)
+data class DictationSettings(val language: String?)

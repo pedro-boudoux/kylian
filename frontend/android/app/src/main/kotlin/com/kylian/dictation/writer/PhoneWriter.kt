@@ -1,0 +1,143 @@
+package com.kylian.dictation.writer
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
+import android.os.IBinder
+import android.os.PowerManager
+import android.os.RemoteException
+import android.os.SystemClock
+import com.kylian.dictation.api.ApiException
+import com.kylian.dictation.api.Writer
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+/**
+ * Writes on this phone, by way of [WriterService]. The connection keeps the model loaded, so it ends a
+ * while after the last request.
+ *
+ * Every function must be called on [scope]'s thread (the main thread in the app).
+ */
+class PhoneWriter(private val context: Context, private val scope: CoroutineScope) : Writer {
+
+    private inner class Connection : ServiceConnection {
+        val service = CompletableDeferred<IWriter>()
+
+        /** For the latest request. Completed with the text, or with null when the service did not write. */
+        var answer: CompletableDeferred<String?>? = null
+
+        override fun onServiceConnected(name: ComponentName, binder: IBinder) {
+            service.complete(IWriter.Stub.asInterface(binder))
+        }
+
+        override fun onServiceDisconnected(name: ComponentName) = lost()
+        override fun onBindingDied(name: ComponentName) = lost()
+        override fun onNullBinding(name: ComponentName) = lost()
+
+        /** Android would start the service again, but the model and the request are gone. */
+        private fun lost() = end(this)
+    }
+
+    private var connection: Connection? = null
+    private var idleTimer: Job? = null
+
+    override val writesAhead get() = !context.getSystemService(PowerManager::class.java).isPowerSaveMode
+
+    /** Loads the model while the user is still talking. Problems show up when it has to write. */
+    override suspend fun canWrite(): Boolean {
+        try {
+            connect().service.await().prepare()
+        } catch (_: RemoteException) {
+        } catch (_: ApiException) {
+        } finally {
+            endWhenIdle()
+        }
+        return true
+    }
+
+    override suspend fun compose(request: String, onText: (String) -> Unit): String {
+        idleTimer?.cancel()
+        val current = connect()
+        val answer = CompletableDeferred<String?>()
+        val callback = object : IWriterCallback.Stub() {
+            override fun onText(text: String) {
+                scope.launch { if (answer.isActive) onText.invoke(text) }
+            }
+
+            override fun onDone(text: String?) {
+                answer.complete(text)
+            }
+        }
+        var service: IWriter? = null
+        try {
+            current.answer = answer
+            service = current.service.await()
+            service.write(request, callback)
+            return answer.await() ?: throw ApiException("compose_failed", "The model on this phone wrote nothing")
+        } catch (_: RemoteException) {
+            throw ApiException("compose_failed", "The model on this phone stopped")
+        } finally {
+            // Another request may have taken over by now, and that one must not be cancelled.
+            if (current.answer === answer) {
+                current.answer = null
+                if (!answer.isCompleted) {
+                    try {
+                        service?.cancel()
+                    } catch (_: RemoteException) {
+                    }
+                }
+                endWhenIdle()
+            }
+        }
+    }
+
+    /** Frees the memory now, unless the model is writing. */
+    fun release() {
+        connection?.takeIf { it.answer == null }?.let(::end)
+    }
+
+    private fun connect(): Connection = connection ?: Connection().also {
+        connection = it
+        val started = context.bindService(
+            Intent(context, WriterService::class.java),
+            it,
+            Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT,
+        )
+        if (!started) end(it)
+    }
+
+    private fun end(ended: Connection) {
+        if (connection === ended) {
+            connection = null
+            idleTimer?.cancel()
+        }
+        ended.service.completeExceptionally(ApiException("compose_failed", "The model on this phone stopped"))
+        ended.answer?.complete(null)
+        try {
+            context.unbindService(ended)
+        } catch (_: IllegalArgumentException) {
+            // It was already unbound.
+        }
+    }
+
+    private fun endWhenIdle() {
+        idleTimer?.cancel()
+        idleTimer = scope.launch {
+            do {
+                val due = SystemClock.elapsedRealtime() + IDLE_MS
+                delay(IDLE_MS)
+                // Late means that Android had paused the app, and woke it because the user is back.
+            } while (SystemClock.elapsedRealtime() > due + LATE_MS)
+            release()
+        }
+    }
+
+    private companion object {
+        const val IDLE_MS = 15L * 60 * 1_000
+        const val LATE_MS = 5_000L
+    }
+}
