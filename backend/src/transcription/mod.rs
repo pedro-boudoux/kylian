@@ -2,6 +2,7 @@ mod cli;
 pub mod live;
 pub mod parakeet;
 pub mod parakeet_cli;
+mod parakeet_process;
 pub mod vocabulary;
 pub mod whisper_cli;
 

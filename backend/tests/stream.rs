@@ -70,7 +70,7 @@ struct MockDecoder;
 
 #[async_trait]
 impl SpeechDecoder for MockDecoder {
-    fn warm_up(&self) {}
+    fn warm_up(&self, _: usize) {}
 
     async fn decode(&self, samples: Vec<i16>) -> Result<Vec<Token>, TranscriptionError> {
         let words = if samples.len() > 24_000 {

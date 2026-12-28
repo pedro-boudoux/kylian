@@ -535,7 +535,7 @@ WebSocket endpoint for streaming 16 kHz mono signed 16-bit little-endian PCM aud
 
 1. Client sends a JSON `start` message (`{"type":"start","profile":"default","client_metadata":{"name":"Kylian Linux","platform":"linux"},"sample_rate":16000,"channels":1}` — accepting the same optional fields and validation rules as `POST /v1/dictate`).
 2. Server responds with `{"type":"ready","live_preview":true}` (or `false` when running an engine without live transcription) or `{"type":"error","error":{"code":"...","message":"..."}}`.
-3. Client streams binary PCM frames while speaking. When live transcription is active (`parakeet-cli`), server sends `{"type":"partial","text":"..."}` whenever a pass updates the transcript.
+3. Client streams binary PCM frames while speaking. When live transcription is active (`parakeet-cli`), server sends `{"type":"partial","text":"..."}` with the whole transcript so far. The first one comes after about half a second of speech, and later ones can still change its last words.
 4. Client sends `{"type":"stop"}` to finalize, after which audio is ignored (or `{"type":"cancel"}` / closes the socket to cancel without creating history).
 5. Server responds with `{"type":"final","dictation":{...}}` containing the same payload as `POST /v1/dictate`, or `{"type":"error",...}`.
 

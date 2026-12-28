@@ -1,16 +1,13 @@
 use std::{
+    collections::VecDeque,
+    io,
     path::Path,
-    process::Stdio,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
 
 use async_trait::async_trait;
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    process::Child,
-    sync::{OwnedSemaphorePermit, Semaphore},
-};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::{
     audio::PreparedAudio,
@@ -19,6 +16,7 @@ use crate::{
     transcription::{
         cli,
         live::{SpeechDecoder, Token},
+        parakeet_process::Process,
         vocabulary::apply_vocabulary,
         LiveTranscription, TranscriptionEngine, TranscriptionResult,
     },
@@ -95,7 +93,8 @@ impl TranscriptionEngine for ParakeetCliTranscriptionEngine {
         let slot = self.live_slot.clone().try_acquire_owned().ok()?;
         let decoder = WarmParakeet {
             config: self.config.clone(),
-            standby: Mutex::new(None),
+            idle: Mutex::default(),
+            available: Arc::default(),
             _slot: slot,
         };
         let vocabulary = vocabulary.to_vec();
@@ -105,122 +104,60 @@ impl TranscriptionEngine for ParakeetCliTranscriptionEngine {
     }
 }
 
-/// Stops an unneeded process and collects its exit status right away. `kill_on_drop` alone can leave
-/// it as a zombie until the server next starts a process.
-struct Decoder(Option<Child>);
-
-impl Drop for Decoder {
-    fn drop(&mut self) {
-        let Some(mut child) = self.0.take().filter(|child| child.id().is_some()) else {
-            return;
-        };
-        let _ = child.start_kill();
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            runtime.spawn(async move { child.wait().await });
-        }
-    }
-}
-
-/// Runs one `parakeet-cli` process per pass. The process loads the model first and then reads the
-/// audio from its input, so one that was started early has only the audio left to work on.
+/// Gives the passes of one dictation to as few processes as possible.
 struct WarmParakeet {
     config: TranscriptionConfig,
-    standby: Mutex<Option<Decoder>>,
+    /// The one that has been ready for the longest time comes first.
+    idle: Mutex<VecDeque<Process>>,
+    /// Every process that can take another pass has a clone, idle or not.
+    available: Arc<()>,
     _slot: OwnedSemaphorePermit,
 }
 
 impl WarmParakeet {
-    fn spawn(&self) -> Result<Decoder, TranscriptionError> {
-        cli::command(&self.config)
+    fn start(&self) -> io::Result<Process> {
+        let mut command = cli::command(&self.config);
+        command
             .args(["--model", &self.config.model_path])
-            .args(["--file", "-", "--print-segments", "--no-prints"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map(|child| Decoder(Some(child)))
-            .map_err(|_| TranscriptionError::BinaryMissing)
+            .args(["--print-segments", "--no-prints"]);
+        Process::start(command, self.available.clone())
     }
 
-    fn standby(&self) -> MutexGuard<'_, Option<Decoder>> {
-        self.standby.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    async fn run(mut decoder: Decoder, wav: Vec<u8>) -> Result<Vec<Token>, TranscriptionError> {
-        let child = decoder.0.as_mut().ok_or(TranscriptionError::Failed)?;
-        let failed = |_| TranscriptionError::Failed;
-        let mut input = child.stdin.take().ok_or(TranscriptionError::Failed)?;
-        let mut output = child.stderr.take().ok_or(TranscriptionError::Failed)?;
-        let mut report = Vec::new();
-        let send = async {
-            input.write_all(&wav).await?;
-            drop(input);
-            Ok(())
-        };
-        tokio::try_join!(send, output.read_to_end(&mut report)).map_err(failed)?;
-        if !child.wait().await.map_err(failed)?.success() {
-            return Err(TranscriptionError::Failed);
-        }
-        parse_report(&String::from_utf8_lossy(&report)).ok_or(TranscriptionError::Failed)
+    fn idle(&self) -> MutexGuard<'_, VecDeque<Process>> {
+        self.idle.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
 #[async_trait]
 impl SpeechDecoder for WarmParakeet {
-    fn warm_up(&self) {
-        let mut standby = self.standby();
-        if standby.is_none() {
-            *standby = self.spawn().ok();
+    fn warm_up(&self, count: usize) {
+        let available = Arc::strong_count(&self.available) - 1;
+        for _ in available..count {
+            // If it fails here, it fails again in `decode`, which reports it.
+            if let Ok(process) = self.start() {
+                self.idle().push_back(process);
+            }
         }
     }
 
     async fn decode(&self, samples: Vec<i16>) -> Result<Vec<Token>, TranscriptionError> {
-        let ready = self.standby().take();
-        let decoder = match ready {
-            Some(decoder) => decoder,
-            None => self.spawn()?,
+        let ready = self.idle().pop_front();
+        let mut process = match ready {
+            Some(process) => process,
+            None => self
+                .start()
+                .map_err(|_| TranscriptionError::BinaryMissing)?,
         };
         let timeout = Duration::from_secs(self.config.timeout_seconds);
-        tokio::time::timeout(timeout, Self::run(decoder, wav(&samples)))
+        let tokens = tokio::time::timeout(timeout, process.transcribe(wav(&samples)))
             .await
             .map_err(|_| TranscriptionError::Timeout(timeout))?
-    }
-}
-
-/// Reads the tokens `--print-segments` lists, one per line:
-/// `  [ 0] id= 1976 frame=  3 … t0=  24 t1=  56 word_start=true "▁And"`
-///
-/// Returns `None` if the output is not such a report, which must not be mistaken for silence.
-fn parse_report(report: &str) -> Option<Vec<Token>> {
-    let (_, report) = report.split_once("\nSegments (")?;
-    let (segments, report) = report.split_once("):")?;
-    let mut missing_segments: usize = segments.parse().ok()?;
-    let mut announced = 0;
-    let mut tokens = Vec::new();
-    for line in report.lines() {
-        if let Some(count) = line.strip_prefix("Tokens [") {
-            missing_segments = missing_segments.checked_sub(1)?;
-            announced += count.split_once(']')?.0.parse::<usize>().ok()?;
-        } else if line.trim_start().starts_with('[') {
-            tokens.push(parse_token(line)?);
+            .map_err(|_| TranscriptionError::Failed)?;
+        if process.is_available() {
+            self.idle().push_front(process);
         }
+        Ok(tokens)
     }
-    (missing_segments == 0 && tokens.len() == announced).then_some(tokens)
-}
-
-fn parse_token(line: &str) -> Option<Token> {
-    let number = |name: &str| {
-        let (_, value) = line.split_once(name)?;
-        value.split_whitespace().next()
-    };
-    let (_, flag_and_text) = line.split_once(" word_start=")?;
-    let (_, text) = flag_and_text.split_once('"')?;
-    Some(Token {
-        text: text.strip_suffix('"')?.replace('▁', " "),
-        start_cs: number(" t0=")?.parse().ok()?,
-        end_cs: number(" t1=")?.parse().ok()?,
-        probability: number(" p=")?.parse().ok()?,
-    })
 }
 
 /// A complete 16 kHz mono 16-bit WAV file.
@@ -240,7 +177,7 @@ fn wav(samples: &[i16]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_report, ParakeetCliTranscriptionEngine};
+    use super::ParakeetCliTranscriptionEngine;
     use crate::{
         audio::PreparedAudio, config::TranscriptionConfig, errors::TranscriptionError,
         transcription::TranscriptionEngine,
@@ -258,34 +195,5 @@ mod tests {
             engine.transcribe(&audio, "ja", &[]).await,
             Err(TranscriptionError::InvalidLanguage)
         ));
-    }
-
-    #[test]
-    fn reads_the_text_and_times_from_a_report() {
-        let report = concat!(
-            "read_audio_data: read 153912 bytes from stdin\n\nSegments (1):\n",
-            "Segment 0: [0 -> 481] \"¿Qué \"tal\"?\"\nTokens [2]:\n",
-            "  [ 0] id= 5058 frame=  1 p=0.7769 t0=   8 t1=  16 word_start=true \"▁¿Qué\"\n",
-            "  [ 1] id=    7 frame=  4 p=0.9999 t0=  32 t1=  40 word_start=false \"\"\"\n",
-        );
-        let tokens = parse_report(report).unwrap();
-        assert_eq!(tokens.len(), 2);
-        assert_eq!(
-            (
-                tokens[0].text.as_str(),
-                tokens[0].start_cs,
-                tokens[0].end_cs,
-                tokens[0].probability
-            ),
-            (" ¿Qué", 8, 16, 0.7769)
-        );
-        assert_eq!(tokens[1].text, "\"");
-        // Silence is an empty report. Anything unexpected is a failure, not silence.
-        assert_eq!(parse_report("\nSegments (0):\n").unwrap(), []);
-        assert!(parse_report("error: failed to load Parakeet model\n").is_none());
-        assert!(parse_report(&report.replace("t1=", "end=")).is_none());
-        assert!(parse_report(&report.replace("Tokens [2]", "Tokens [3]")).is_none());
-        assert!(parse_report(report.split("Tokens").next().unwrap()).is_none());
-        assert!(parse_report("\nSegments (1):\nTokens [0").is_none());
     }
 }
