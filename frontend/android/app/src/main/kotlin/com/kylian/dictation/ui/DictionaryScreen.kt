@@ -18,7 +18,10 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -30,6 +33,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import com.kylian.dictation.EngineMode
 import com.kylian.dictation.KylianApp
 import com.kylian.dictation.R
 import com.kylian.dictation.api.ApiException
@@ -42,6 +46,8 @@ import kotlinx.coroutines.launch
 @Composable
 fun DictionaryScreen(app: KylianApp, modifier: Modifier = Modifier) {
     val scope = rememberCoroutineScope()
+    val settings by app.preferences.settings.collectAsState()
+    var resumes by remember { mutableIntStateOf(0) }
     var vocabulary by remember { mutableStateOf<Vocabulary?>(null) }
     var problem by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -69,7 +75,7 @@ fun DictionaryScreen(app: KylianApp, modifier: Modifier = Modifier) {
         return false
     }
 
-    /** Makes a change, then shows the list as the backend has it. */
+    /** Makes a change, then shows the list as the store has it. */
     fun update(change: suspend () -> Unit = {}, onRefused: (String) -> Unit = {}, onSuccess: () -> Unit = {}) {
         if (busy) return
         busy = true
@@ -77,7 +83,7 @@ fun DictionaryScreen(app: KylianApp, modifier: Modifier = Modifier) {
             try {
                 if (attempt(change, onRefused)) {
                     onSuccess()
-                    attempt({ vocabulary = app.api.vocabulary() }, onRefused = { problem = it })
+                    attempt({ vocabulary = app.vocabularyStore.vocabulary() }, onRefused = { problem = it })
                 }
             } finally {
                 busy = false
@@ -89,7 +95,7 @@ fun DictionaryScreen(app: KylianApp, modifier: Modifier = Modifier) {
         val submitted = draft
         if (submitted.isBlank()) return
         update(
-            change = { app.api.addTerms(submitted) },
+            change = { app.vocabularyStore.addTerms(submitted) },
             onRefused = { draftProblem = it },
             // Something typed in the meantime is the next word.
             onSuccess = { if (draft == submitted) draft = "" },
@@ -99,7 +105,18 @@ fun DictionaryScreen(app: KylianApp, modifier: Modifier = Modifier) {
     fun edit(change: suspend () -> Unit) =
         update(change, onRefused = { editProblem = it }, onSuccess = { editingId = null })
 
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { update() }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { resumes++ }
+    LaunchedEffect(resumes, settings.engineMode, settings.serverUrl) {
+        problem = null
+        vocabulary = null
+        attempt({ vocabulary = app.vocabularyStore.vocabulary() }, onRefused = { problem = it })
+    }
+
+    val explanation = if (settings.engineMode == EngineMode.ON_DEVICE) {
+        R.string.dictionary_explanation_local
+    } else {
+        R.string.dictionary_explanation
+    }
 
     LazyColumn(modifier.fillMaxSize().imePadding()) {
         item {
@@ -108,7 +125,7 @@ fun DictionaryScreen(app: KylianApp, modifier: Modifier = Modifier) {
                 style = MaterialTheme.typography.headlineLarge,
                 modifier = Modifier.padding(start = 16.dp, top = 24.dp, bottom = 8.dp),
             )
-            Text(stringResource(R.string.dictionary_explanation), Modifier.padding(horizontal = 16.dp))
+            Text(stringResource(explanation), Modifier.padding(horizontal = 16.dp))
             Row(Modifier.fillMaxWidth().padding(16.dp)) {
                 OutlinedTextField(
                     value = draft,
@@ -160,8 +177,8 @@ fun DictionaryScreen(app: KylianApp, modifier: Modifier = Modifier) {
             term = term,
             problem = editProblem ?: problem,
             enabled = !busy,
-            onSave = { text -> edit { app.api.changeTerm(term.id, text) } },
-            onDelete = { edit { app.api.deleteTerm(term.id) } },
+            onSave = { text -> edit { app.vocabularyStore.changeTerm(term.id, text) } },
+            onDelete = { edit { app.vocabularyStore.deleteTerm(term.id) } },
             onDismiss = { editingId = null },
         )
     }
