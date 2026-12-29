@@ -60,6 +60,8 @@ app, and stages 4 to 6 continue unchanged.
       dictation keeps using the first node. (M)
 - [x] AI Compose from the keyboard: "write an email saying I'm running late". On the phone it
       uses the language model in Apple Intelligence; on a computer, Ollama. (M)
+- [x] The same in the Android app, with a model it downloads (Gemma 4 E2B), because apps
+      can only use Google's built-in one on newer phones. (M)
 - [ ] Edit by voice: select text and say "make this shorter". See milestone 03. (M)
 - [ ] Custom writing styles, replacing the ones that currently change nothing. See milestone 04. (M)
 

@@ -10,6 +10,9 @@ import android.media.AudioRecord
 import android.media.MediaRecorder
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.FutureTask
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
 import kotlin.math.abs
 import kotlin.math.log10
 import kotlin.math.sqrt
@@ -47,11 +50,37 @@ interface AudioCapture {
 
 class MicrophoneCapture(private val context: Context) : AudioCapture {
     private val audioManager = context.getSystemService(AudioManager::class.java)
+    private val prepared = AtomicReference<FutureTask<AudioRecord?>>()
+
+    /**
+     * Sets up a recorder for the next [record], without listening: Android only turns the microphone on when
+     * that starts it.
+     */
+    fun prepare() {
+        if (!isAllowed()) return
+        discard()
+        val task = FutureTask {
+            try {
+                openRecorder()
+            } catch (_: CaptureException) {
+                // Another try, when it counts, tells the user what is wrong.
+                null
+            }
+        }
+        prepared.set(task)
+        thread(name = "kylian-microphone") { task.run() }
+    }
+
+    /** Gives up what [prepare] set up, if nothing has used it. */
+    fun discard() {
+        val unused = prepared.getAndSet(null) ?: return
+        thread(name = "kylian-microphone") { unused.get()?.release() }
+    }
+
+    private fun isAllowed() = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
     override fun record(buffer: PcmBuffer, listener: CaptureListener, control: () -> CaptureControl): Int {
-        if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            throw CaptureException(CaptureError.PERMISSION_MISSING)
-        }
+        if (!isAllowed()) throw CaptureException(CaptureError.PERMISSION_MISSING)
         // Pausing music keeps it out of the microphone. Dictation still works if this is refused.
         val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
             .setAudioAttributes(
@@ -61,16 +90,18 @@ class MicrophoneCapture(private val context: Context) : AudioCapture {
                     .build(),
             )
             .build()
-        audioManager.requestAudioFocus(focus)
+        // At the same time as the microphone opens, because Android takes a while to answer.
+        val request = thread(name = "kylian-audio-focus") { audioManager.requestAudioFocus(focus) }
         try {
             return readMicrophone(buffer, listener, control)
         } finally {
+            request.join()
             audioManager.abandonAudioFocusRequest(focus)
         }
     }
 
     private fun readMicrophone(buffer: PcmBuffer, listener: CaptureListener, control: () -> CaptureControl): Int {
-        val recorder = openRecorder()
+        val recorder = prepared.getAndSet(null)?.get() ?: openRecorder()
         try {
             recorder.startRecording()
             if (recorder.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
