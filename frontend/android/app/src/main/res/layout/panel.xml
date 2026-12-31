@@ -52,16 +52,40 @@
         android:layout_height="@dimen/panel_waveform_height"
         android:layout_marginHorizontal="24dp" />
 
-    <TextView
-        android:id="@+id/message"
+    <FrameLayout
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:accessibilityLiveRegion="polite"
-        android:gravity="center"
-        android:minHeight="@dimen/panel_message_height"
-        android:paddingHorizontal="24dp"
-        android:textColor="@color/panel_text"
-        android:textSize="16sp" />
+        android:layout_height="wrap_content">
+
+        <TextView
+            android:id="@+id/message"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:accessibilityLiveRegion="polite"
+            android:gravity="center"
+            android:minHeight="@dimen/panel_message_height"
+            android:paddingHorizontal="24dp"
+            android:textColor="@color/panel_text"
+            android:textSize="16sp" />
+
+        <!-- What was said so far. Not announced: the microphone would hear it. -->
+        <ScrollView
+            android:id="@+id/preview_scroll"
+            android:layout_width="match_parent"
+            android:layout_height="@dimen/panel_message_height"
+            android:fadingEdgeLength="16dp"
+            android:requiresFadingEdge="vertical"
+            android:scrollbars="none"
+            android:visibility="invisible">
+
+            <TextView
+                android:id="@+id/preview"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingHorizontal="24dp"
+                android:textColor="@color/panel_text"
+                android:textSize="16sp" />
+        </ScrollView>
+    </FrameLayout>
 
     <LinearLayout
         android:layout_width="match_parent"

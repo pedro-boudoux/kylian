@@ -20,6 +20,9 @@ object TextJoiner {
         return after.lettersOnly().endsWith(joined.lettersOnly().takeLast(COMPARED_LETTERS))
     }
 
+    /** The same request, whatever Parakeet makes of its punctuation this time. */
+    fun sameWords(a: String, b: String) = a.lettersOnly() == b.lettersOnly()
+
     /** Editors restyle spaces and punctuation, but not the words. */
     private fun CharSequence.lettersOnly() = filter(Char::isLetterOrDigit).toString().lowercase()
 
